@@ -45,6 +45,7 @@ class Client {
     this.closed = false;
     this.room = null;
     this.name = 'Jugador';
+    this.look = {};
     this.alive = false;
     this.lane = 1; this.x = 0; this.y = 0; this.dist = 0; this.speed = 0; this.score = 0; this.slide = false;
     this.lastSeen = Date.now();
@@ -138,6 +139,7 @@ class Client {
         if (!r) { r = { players: new Map(), racing: false, seed: 1 }; rooms.set(code, r); }
         if (r.players.size >= MAX_PER_ROOM) { this.send({ t: 'error', msg: 'La sala está llena (máx. 8).' }); return; }
         this.name = String(m.name || 'Jugador').slice(0, 14);
+        this.look = cleanLook(m.look);
         this.alive = false;
         this.room = code;
         r.players.set(this.id, this);
@@ -173,8 +175,16 @@ class Client {
 
 const clients = new Set();
 
+function cleanLook(l) {
+  const out = {};
+  if (l && typeof l === 'object') {
+    for (const k of ['c', 'o', 'b', 'e']) if (typeof l[k] === 'string') out[k] = l[k].slice(0, 24);
+  }
+  return out;
+}
+
 function snapshot(p) {
-  return { id: p.id, name: p.name, lane: p.lane, x: p.x, y: p.y, dist: p.dist, speed: p.speed,
+  return { id: p.id, name: p.name, look: p.look, lane: p.lane, x: p.x, y: p.y, dist: p.dist, speed: p.speed,
            score: p.score, alive: p.alive, slide: p.slide };
 }
 
@@ -187,7 +197,7 @@ function broadcastLobby(r) {
   broadcast(r, {
     t: 'lobby',
     racing: r.racing,
-    players: [...r.players.values()].map((p) => ({ id: p.id, name: p.name, alive: p.alive }))
+    players: [...r.players.values()].map((p) => ({ id: p.id, name: p.name, alive: p.alive, look: p.look }))
   });
 }
 
