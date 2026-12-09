@@ -1,0 +1,63 @@
+name: Compilar IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Descargar codigo
+        uses: actions/checkout@v4
+
+      - name: Descomprimir proyecto (si subiste MetroRush.zip)
+        run: |
+          if [ -f MetroRush.zip ]; then
+            unzip -o -q MetroRush.zip -d _tmp
+            if [ -d _tmp/MetroRush ]; then cp -R _tmp/MetroRush/. . ; else cp -R _tmp/. . ; fi
+            rm -rf _tmp MetroRush.zip
+            git config user.name "github-actions"
+            git config user.email "github-actions@users.noreply.github.com"
+            git add -A
+            git commit -m "Descomprimir proyecto Metro Rush" || true
+            git push || true
+          fi
+
+      - name: Instalar XcodeGen
+        run: brew install xcodegen
+
+      - name: Generar proyecto Xcode
+        run: xcodegen generate
+
+      - name: Compilar (sin firma)
+        run: |
+          xcodebuild -project MetroRush.xcodeproj -target MetroRush \
+            -configuration Release -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Empaquetar IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/MetroRush.app Payload/
+          zip -qry MetroRush.ipa Payload
+          ls -lh MetroRush.ipa
+
+      - name: Subir IPA como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: MetroRush-IPA
+          path: MetroRush.ipa
+
+      - name: Publicar en Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Metro Rush build ${{ github.run_number }}
+          files: MetroRush.ipa
