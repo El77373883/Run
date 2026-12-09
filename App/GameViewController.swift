@@ -855,12 +855,12 @@ final class GameViewController: UIViewController, UITextFieldDelegate,
             p += SIMD3<Float>(Float.random(in: -1...1), Float.random(in: -1...1), 0) * max(shake, 0) * 0.5
         }
         cameraNode.simdPosition = p
-        cameraNode.simdLook(at: look)
+        cameraNode.simdLook(at: look, up: SIMD3<Float>(0, 1, 0), localFront: SIMD3<Float>(0, 0, -1))
 
         keyLightNode.position = SCNVector3(1.4, 2.6, -dist - 3.2)
         let focus = SIMD3<Float>(px, 0, -dist - 10)
         sunNode.simdPosition = focus + SIMD3<Float>(14, 30, 10)
-        sunNode.simdLook(at: focus)
+        sunNode.simdLook(at: focus, up: SIMD3<Float>(0, 1, 0), localFront: SIMD3<Float>(0, 0, -1))
     }
 
     private func updateHUD() {
