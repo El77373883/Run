@@ -163,6 +163,29 @@ enum Tex {
         }
     }
 
+    static let softDot: UIImage = Tex.image(CGSize(width: 64, height: 64)) { c, s in
+        let colors = [UIColor.white.cgColor, UIColor(white: 1, alpha: 0).cgColor] as CFArray
+        let locs: [CGFloat] = [0, 1]
+        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: locs) {
+            let ctr = CGPoint(x: s.width / 2, y: s.height / 2)
+            c.drawRadialGradient(g, startCenter: ctr, startRadius: 0, endCenter: ctr, endRadius: s.width / 2, options: [])
+        }
+    }
+
+    static let star: UIImage = Tex.image(CGSize(width: 64, height: 64)) { c, s in
+        let ctr = CGPoint(x: s.width / 2, y: s.height / 2)
+        c.setFillColor(UIColor.white.cgColor)
+        c.beginPath()
+        for i in 0..<10 {
+            let r: CGFloat = i % 2 == 0 ? 30 : 12
+            let a = CGFloat(i) * .pi / 5 - .pi / 2
+            let p = CGPoint(x: ctr.x + cos(a) * r, y: ctr.y + sin(a) * r)
+            if i == 0 { c.move(to: p) } else { c.addLine(to: p) }
+        }
+        c.closePath()
+        c.fillPath()
+    }
+
     static let trainFront: UIImage = Tex.image(CGSize(width: 256, height: 384)) { c, s in
         c.setFillColor(UIColor(red: 0.85, green: 0.86, blue: 0.88, alpha: 1).cgColor)
         c.fill(CGRect(origin: .zero, size: s))
