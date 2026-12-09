@@ -1,7 +1,7 @@
 import UIKit
 import SceneKit
 
-/// Otro jugador conectado (se ve como "fantasma" semitransparente).
+/// Otro jugador conectado (se ve semitransparente con su propia skin).
 final class Ghost {
     let node: RunnerNode
     var x: Float = 0, y: Float = 0, dist: Float = 0
@@ -12,21 +12,28 @@ final class Ghost {
     init(node: RunnerNode) { self.node = node }
 }
 
-final class GameViewController: UIViewController, UITextFieldDelegate {
+final class GameViewController: UIViewController, UITextFieldDelegate,
+                                UICollectionViewDataSource, UICollectionViewDelegate {
 
     // MARK: Escena
     private let scnView = SCNView(frame: .zero)
     private let scene = SCNScene()
     private let cameraNode = SCNNode()
     private let sunNode = SCNNode()
-    private let player = RunnerNode(shirt: UIColor(red: 0.95, green: 0.35, blue: 0.12, alpha: 1),
-                                    pants: UIColor(red: 0.15, green: 0.22, blue: 0.42, alpha: 1),
-                                    cap: UIColor(red: 0.1, green: 0.5, blue: 0.95, alpha: 1))
+    private let keyLightNode = SCNNode()
+    private let podium = SCNNode()
+    private let player = RunnerNode(look: Inventory.shared.look)
     private var world: TrackWorld!
 
-    // MARK: Estado de juego
-    private enum Phase { case menu, lobby, countdown, running, dead }
+    // MARK: Estado
+    private enum Phase { case menu, shop, online, room, countdown, running, dead }
     private var phase: Phase = .menu
+    private var isShowcase: Bool {
+        switch phase {
+        case .menu, .shop, .online, .room: return true
+        default: return false
+        }
+    }
     private var lane = 1
     private var px: Float = 0, py: Float = 0, vy: Float = 0
     private var dist: Float = 0, speed: Float = 0
@@ -35,6 +42,7 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
     private var countdown: Float = 0
     private var sendTimer: Float = 0
     private var shake: Float = 0
+    private var lobbyYaw: Float = 0
     private var lastTimestamp: CFTimeInterval = 0
     private var link: CADisplayLink?
     private var shownScore = -1
@@ -42,8 +50,8 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
 
     private let gravity: Float = -40
     private let jumpVelocity: Float = 13.5
-
     private var score: Int { Int(dist) + coins * 10 }
+    private let inv = Inventory.shared
 
     // MARK: Red
     private var online = false
@@ -52,12 +60,12 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
     private var ghosts: [Int: Ghost] = [:]
     private var lobbyPlayers: [[String: Any]] = []
     private var roomRacing = false
-    private let ghostColors: [UIColor] = [
-        UIColor(red: 0.2, green: 0.6, blue: 1, alpha: 1), UIColor(red: 0.2, green: 0.85, blue: 0.4, alpha: 1),
-        UIColor(red: 0.7, green: 0.35, blue: 0.95, alpha: 1), UIColor(red: 1, green: 0.85, blue: 0.2, alpha: 1),
-        UIColor(red: 1, green: 0.4, blue: 0.7, alpha: 1), UIColor(red: 0.2, green: 0.9, blue: 0.9, alpha: 1),
-        UIColor(red: 0.9, green: 0.2, blue: 0.2, alpha: 1)
-    ]
+
+    // MARK: Tienda
+    private var lockerMode = false
+    private var shopCategory: Category = .character
+    private var shopItems: [ShopItem] = []
+    private var selectedItemId: String?
 
     // MARK: UI
     private let swipeView = SwipeView()
@@ -65,22 +73,41 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
     private let coinLabel = UILabel()
     private let boardLabel = PaddedLabel()
     private let centerLabel = UILabel()
-    private var menuCard: UIView!
-    private var lobbyCard: UIView!
+    private let coinPill = PaddedLabel()
+    private let lobbyHUD = PassthroughView()
+    private var profileButton: UIButton!
+    private let menuStatus = UILabel()
+    private var onlineCard: UIView!
+    private var roomCard: UIView!
     private var overCard: UIView!
-    private let nameField = UITextField()
+    private var shopPanel: UIView!
     private let roomField = UITextField()
     private let serverField = UITextField()
-    private let menuStatus = UILabel()
-    private let lobbyTitle = UILabel()
-    private let lobbyList = UILabel()
+    private let roomTitle = UILabel()
+    private let roomList = UILabel()
     private let overTitle = UILabel()
     private let overBody = UILabel()
     private var startRaceButton: UIButton!
     private var replayButton: UIButton!
     private var exitButton: UIButton!
+    private let shopTitle = UILabel()
+    private var categoryControl: UISegmentedControl!
+    private var collection: UICollectionView!
+    private let detailName = UILabel()
+    private let detailInfo = UILabel()
+    private var actionButton: UIButton!
     private let heavyHaptic = UIImpactFeedbackGenerator(style: .heavy)
     private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
+    private let notifyHaptic = UINotificationFeedbackGenerator()
+
+    private var playerName: String {
+        get { UserDefaults.standard.string(forKey: "name") ?? "Jugador" }
+        set { UserDefaults.standard.set(String(newValue.prefix(14)), forKey: "name") }
+    }
+    private var roomCode: String {
+        let t = (roomField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return t.isEmpty ? "PUBLICA" : String(t.prefix(12))
+    }
 
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
@@ -91,12 +118,17 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        if UserDefaults.standard.string(forKey: "name") == nil { playerName = "Jugador\(Int.random(in: 10...99))" }
         setupScene()
-        setupUI()
+        setupHUD()
+        setupLobby()
+        setupCards()
+        setupShop()
         net.onMessage = { [weak self] m in self?.handle(m) }
         net.onOpen = { [weak self] in self?.sendJoin() }
         net.onClose = { [weak self] reason in self?.connectionLost(reason) }
-        loadFields()
+        roomField.text = UserDefaults.standard.string(forKey: "room") ?? ""
+        serverField.text = UserDefaults.standard.string(forKey: "server") ?? ""
         showMenu()
 
         let l = CADisplayLink(target: self, selector: #selector(tick(_:)))
@@ -131,7 +163,7 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
         cam.zFar = 400
         cam.wantsHDR = true
         cam.wantsExposureAdaptation = false
-        cam.bloomIntensity = 0.35
+        cam.bloomIntensity = 0.4
         cam.bloomThreshold = 0.85
         cam.bloomBlurRadius = 8
         cam.vignettingIntensity = 0.35
@@ -139,7 +171,7 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
         cam.saturation = 1.08
         cam.contrast = 0.08
         cameraNode.camera = cam
-        cameraNode.position = SCNVector3(0, 4, 7)
+        cameraNode.position = SCNVector3(0, 1.4, -4.3)
         scene.rootNode.addChildNode(cameraNode)
         scnView.pointOfView = cameraNode
 
@@ -166,17 +198,39 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
         ambNode.light = amb
         scene.rootNode.addChildNode(ambNode)
 
+        // Luz frontal para el lobby (ilumina la cara del personaje)
+        let key = SCNLight()
+        key.type = .omni
+        key.intensity = 900
+        key.color = UIColor(red: 1, green: 0.95, blue: 0.9, alpha: 1)
+        keyLightNode.light = key
+        scene.rootNode.addChildNode(keyLightNode)
+
+        // Plataforma del lobby
+        let base = SCNNode(geometry: RunnerNode.cylinder(0.95, 0.2,
+                                                         Mat.pbr(UIColor(white: 0.15, alpha: 1), roughness: 0.3, metalness: 0.8)))
+        base.position = SCNVector3(0, 0.1, 0)
+        podium.addChildNode(base)
+        let ringM = Mat.pbr(UIColor.cyan, roughness: 0.2)
+        ringM.emission.contents = UIColor(red: 0.1, green: 0.85, blue: 1, alpha: 1)
+        let ring = SCNNode(geometry: SCNTorus(ringRadius: 0.95, pipeRadius: 0.03))
+        ring.geometry?.materials = [ringM]
+        ring.position = SCNVector3(0, 0.2, 0)
+        podium.addChildNode(ring)
+        scene.rootNode.addChildNode(podium)
+
         world = TrackWorld(parent: scene.rootNode)
         scene.rootNode.addChildNode(player)
     }
 
-    // MARK: - Interfaz
-    private func setupUI() {
+    // MARK: - HUD de carrera
+    private func setupHUD() {
         swipeView.frame = view.bounds
         swipeView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         swipeView.backgroundColor = .clear
         swipeView.onSwipe = { [weak self] d in self?.handleSwipe(d) }
         swipeView.onTap = { [weak self] in self?.view.endEditing(true) }
+        swipeView.onDrag = { [weak self] dx in self?.lobbyYaw += Float(dx) * 0.012 }
         view.addSubview(swipeView)
 
         for l in [scoreLabel, coinLabel, centerLabel] {
@@ -216,65 +270,198 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
             centerLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             centerLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -60)
         ])
+    }
 
-        // Menú principal
-        let (menu, ms) = makeCard()
-        menuCard = menu
-        ms.addArrangedSubview(makeLabel("METRO RUSH", size: 40, weight: .black))
-        ms.addArrangedSubview(makeLabel("Corre, esquiva trenes y compite online", size: 15, weight: .semibold, alpha: 0.75))
-        styleField(nameField, "Tu nombre")
-        ms.addArrangedSubview(nameField)
-        ms.addArrangedSubview(makeButton("▶︎  JUGAR SOLO", color: UIColor(red: 0.95, green: 0.4, blue: 0.1, alpha: 1), action: #selector(playSolo)))
-        ms.setCustomSpacing(22, after: ms.arrangedSubviews.last!)
-        ms.addArrangedSubview(makeLabel("MULTIJUGADOR ONLINE", size: 13, weight: .heavy, alpha: 0.6))
-        styleField(roomField, "Código de sala (ej. AMIGOS)")
-        roomField.autocapitalizationType = .allCharacters
-        ms.addArrangedSubview(roomField)
-        styleField(serverField, "Servidor (ej. metro-rush.onrender.com)")
-        serverField.keyboardType = .URL
-        ms.addArrangedSubview(serverField)
-        ms.addArrangedSubview(makeButton("🌐  ENTRAR A SALA", color: UIColor(red: 0.1, green: 0.5, blue: 0.95, alpha: 1), action: #selector(joinOnline)))
+    // MARK: - Lobby principal
+    private func setupLobby() {
+        lobbyHUD.frame = view.bounds
+        lobbyHUD.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(lobbyHUD)
+        let g = view.safeAreaLayoutGuide
+
+        // Perfil (arriba izquierda)
+        var pc = UIButton.Configuration.filled()
+        pc.baseBackgroundColor = UIColor(white: 0, alpha: 0.45)
+        pc.baseForegroundColor = .white
+        pc.image = UIImage(systemName: "person.crop.circle.fill",
+                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 26, weight: .bold))
+        pc.imagePadding = 8
+        pc.cornerStyle = .capsule
+        pc.titleAlignment = .leading
+        pc.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 14)
+        profileButton = UIButton(configuration: pc)
+        profileButton.addTarget(self, action: #selector(editName), for: .touchUpInside)
+        profileButton.translatesAutoresizingMaskIntoConstraints = false
+        lobbyHUD.addSubview(profileButton)
+
+        // Monedas (arriba derecha, también visible en la tienda)
+        coinPill.font = .monospacedDigitSystemFont(ofSize: 18, weight: .black)
+        coinPill.textColor = UIColor(red: 1, green: 0.88, blue: 0.35, alpha: 1)
+        coinPill.backgroundColor = UIColor(white: 0, alpha: 0.5)
+        coinPill.layer.cornerRadius = 19
+        coinPill.clipsToBounds = true
+        coinPill.insets = UIEdgeInsets(top: 9, left: 14, bottom: 9, right: 14)
+        coinPill.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(coinPill)
+
+        // Logo
+        let logo = UILabel()
+        logo.text = "METRO RUSH"
+        let base = UIFont.systemFont(ofSize: 44, weight: .black)
+        logo.font = UIFont(descriptor: base.fontDescriptor.withSymbolicTraits(.traitItalic) ?? base.fontDescriptor, size: 44)
+        logo.textColor = .white
+        logo.textAlignment = .center
+        logo.layer.shadowColor = UIColor(red: 1, green: 0.4, blue: 0.1, alpha: 1).cgColor
+        logo.layer.shadowOpacity = 0.9
+        logo.layer.shadowRadius = 10
+        logo.layer.shadowOffset = .zero
+        logo.translatesAutoresizingMaskIntoConstraints = false
+        lobbyHUD.addSubview(logo)
+
+        // Botones laterales
+        let left = UIStackView(arrangedSubviews: [
+            tileButton("Tienda", symbol: "cart.fill", action: #selector(openShopTapped)),
+            tileButton("Vestidor", symbol: "tshirt.fill", action: #selector(openLockerTapped))
+        ])
+        left.axis = .vertical
+        left.spacing = 14
+        left.translatesAutoresizingMaskIntoConstraints = false
+        lobbyHUD.addSubview(left)
+
+        let right = UIStackView(arrangedSubviews: [
+            tileButton("Online", symbol: "globe.americas.fill", action: #selector(openOnline)),
+            tileButton("Perfil", symbol: "person.fill", action: #selector(editName))
+        ])
+        right.axis = .vertical
+        right.spacing = 14
+        right.translatesAutoresizingMaskIntoConstraints = false
+        lobbyHUD.addSubview(right)
+
+        // Botón JUGAR
+        let play = makeButton("▶︎  JUGAR", color: UIColor(red: 1, green: 0.62, blue: 0.05, alpha: 1),
+                              action: #selector(playSolo), height: 74, fontSize: 30)
+        play.layer.shadowColor = UIColor(red: 1, green: 0.5, blue: 0, alpha: 1).cgColor
+        play.layer.shadowOpacity = 0.8
+        play.layer.shadowRadius = 14
+        play.layer.shadowOffset = .zero
+        play.translatesAutoresizingMaskIntoConstraints = false
+        lobbyHUD.addSubview(play)
+
+        let hint = makeLabel("Desliza sobre el personaje para girarlo", size: 13, weight: .semibold, alpha: 0.75)
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        lobbyHUD.addSubview(hint)
+
         menuStatus.font = .systemFont(ofSize: 13, weight: .semibold)
-        menuStatus.textColor = UIColor(red: 1, green: 0.75, blue: 0.5, alpha: 1)
+        menuStatus.textColor = UIColor(red: 1, green: 0.8, blue: 0.55, alpha: 1)
         menuStatus.numberOfLines = 0
         menuStatus.textAlignment = .center
-        ms.addArrangedSubview(menuStatus)
-        ms.addArrangedSubview(makeLabel("Desliza ← → cambiar de vía · ↑ saltar · ↓ rodar", size: 13, weight: .medium, alpha: 0.7))
+        menuStatus.translatesAutoresizingMaskIntoConstraints = false
+        lobbyHUD.addSubview(menuStatus)
 
-        // Sala
-        let (lobby, ls) = makeCard()
-        lobbyCard = lobby
-        lobbyTitle.font = .systemFont(ofSize: 30, weight: .black)
-        lobbyTitle.textColor = .white
-        lobbyTitle.textAlignment = .center
-        ls.addArrangedSubview(lobbyTitle)
-        lobbyList.font = .systemFont(ofSize: 17, weight: .semibold)
-        lobbyList.textColor = .white
-        lobbyList.numberOfLines = 0
-        ls.addArrangedSubview(lobbyList)
+        NSLayoutConstraint.activate([
+            profileButton.topAnchor.constraint(equalTo: g.topAnchor, constant: 8),
+            profileButton.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 14),
+            profileButton.trailingAnchor.constraint(lessThanOrEqualTo: coinPill.leadingAnchor, constant: -8),
+            coinPill.centerYAnchor.constraint(equalTo: profileButton.centerYAnchor),
+            coinPill.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -14),
+            logo.topAnchor.constraint(equalTo: profileButton.bottomAnchor, constant: 14),
+            logo.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            left.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 14),
+            left.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 30),
+            right.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -14),
+            right.centerYAnchor.constraint(equalTo: left.centerYAnchor),
+            play.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 40),
+            play.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -40),
+            play.bottomAnchor.constraint(equalTo: hint.topAnchor, constant: -12),
+            hint.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            hint.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -10),
+            menuStatus.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 24),
+            menuStatus.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -24),
+            menuStatus.bottomAnchor.constraint(equalTo: play.topAnchor, constant: -12)
+        ])
+    }
+
+    private func tileButton(_ title: String, symbol: String, action: Selector) -> UIButton {
+        var c = UIButton.Configuration.filled()
+        c.baseBackgroundColor = UIColor(white: 0, alpha: 0.45)
+        c.baseForegroundColor = .white
+        c.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .bold))
+        c.imagePlacement = .top
+        c.imagePadding = 6
+        c.cornerStyle = .large
+        c.attributedTitle = AttributedString(title, attributes: AttributeContainer([
+            .font: UIFont.systemFont(ofSize: 13, weight: .heavy)
+        ]))
+        let b = UIButton(configuration: c)
+        b.addTarget(self, action: action, for: .touchUpInside)
+        b.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 80).isActive = true
+        return b
+    }
+
+    private func updateProfile() {
+        guard var c = profileButton.configuration else { return }
+        c.attributedTitle = AttributedString(playerName, attributes: AttributeContainer([
+            .font: UIFont.systemFont(ofSize: 16, weight: .heavy)
+        ]))
+        c.attributedSubtitle = AttributedString("Récord \(UserDefaults.standard.integer(forKey: "best"))",
+                                                attributes: AttributeContainer([
+            .font: UIFont.systemFont(ofSize: 12, weight: .semibold)
+        ]))
+        profileButton.configuration = c
+    }
+
+    private func updateCoins() {
+        coinPill.text = "🪙 \(inv.coins)"
+    }
+
+    // MARK: - Tarjetas (online, sala, fin)
+    private func setupCards() {
+        let (oc, os) = makeCard(bottom: false)
+        onlineCard = oc
+        os.addArrangedSubview(makeLabel("🌐 JUGAR ONLINE", size: 26, weight: .black))
+        os.addArrangedSubview(makeLabel("Usa el mismo servidor y código que tus amigos", size: 14, weight: .semibold, alpha: 0.7))
+        styleField(roomField, "Código de sala (ej. AMIGOS)")
+        roomField.autocapitalizationType = .allCharacters
+        os.addArrangedSubview(roomField)
+        styleField(serverField, "Servidor (ej. metro-rush.onrender.com)")
+        serverField.keyboardType = .URL
+        os.addArrangedSubview(serverField)
+        os.addArrangedSubview(makeButton("ENTRAR A SALA", color: UIColor(red: 0.1, green: 0.5, blue: 0.95, alpha: 1), action: #selector(joinOnline)))
+        os.addArrangedSubview(makeButton("Cancelar", color: UIColor(white: 1, alpha: 0.15), action: #selector(cancelOnline)))
+
+        let (rc, rs) = makeCard(bottom: true)
+        roomCard = rc
+        roomTitle.font = .systemFont(ofSize: 26, weight: .black)
+        roomTitle.textColor = .white
+        roomTitle.textAlignment = .center
+        rs.addArrangedSubview(roomTitle)
+        roomList.font = .systemFont(ofSize: 16, weight: .semibold)
+        roomList.textColor = .white
+        roomList.numberOfLines = 0
+        rs.addArrangedSubview(roomList)
         startRaceButton = makeButton("🏁  INICIAR CARRERA", color: UIColor(red: 0.15, green: 0.7, blue: 0.3, alpha: 1), action: #selector(startRace))
-        ls.addArrangedSubview(startRaceButton)
-        ls.addArrangedSubview(makeButton("Salir", color: UIColor(white: 1, alpha: 0.15), action: #selector(leaveRoom)))
+        rs.addArrangedSubview(startRaceButton)
+        rs.addArrangedSubview(makeButton("Salir de la sala", color: UIColor(white: 1, alpha: 0.15), action: #selector(leaveRoom)))
 
-        // Fin de partida
-        let (over, os) = makeCard()
-        overCard = over
+        let (vc, vs) = makeCard(bottom: false)
+        overCard = vc
         overTitle.font = .systemFont(ofSize: 34, weight: .black)
         overTitle.textColor = .white
         overTitle.textAlignment = .center
-        os.addArrangedSubview(overTitle)
+        vs.addArrangedSubview(overTitle)
         overBody.font = .monospacedDigitSystemFont(ofSize: 17, weight: .semibold)
         overBody.textColor = .white
         overBody.numberOfLines = 0
         overBody.textAlignment = .center
-        os.addArrangedSubview(overBody)
-        replayButton = makeButton("↻  OTRA VEZ", color: UIColor(red: 0.95, green: 0.4, blue: 0.1, alpha: 1), action: #selector(replay))
-        os.addArrangedSubview(replayButton)
-        exitButton = makeButton("MENÚ", color: UIColor(white: 1, alpha: 0.15), action: #selector(backToMenu))
-        os.addArrangedSubview(exitButton)
+        vs.addArrangedSubview(overBody)
+        replayButton = makeButton("↻  OTRA VEZ", color: UIColor(red: 1, green: 0.55, blue: 0.05, alpha: 1), action: #selector(replay))
+        vs.addArrangedSubview(replayButton)
+        exitButton = makeButton("LOBBY", color: UIColor(white: 1, alpha: 0.15), action: #selector(backToMenu))
+        vs.addArrangedSubview(exitButton)
     }
 
-    private func makeCard() -> (UIView, UIStackView) {
+    private func makeCard(bottom: Bool) -> (UIView, UIStackView) {
         let card = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
         card.layer.cornerRadius = 26
         card.clipsToBounds = true
@@ -291,12 +478,209 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
             stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -20),
             card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            card.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -40),
-            card.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 40)
+            card.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -32)
         ])
+        if bottom {
+            card.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12).isActive = true
+        } else {
+            card.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 70).isActive = true
+        }
         return (card, stack)
     }
 
+    // MARK: - Tienda / Vestidor
+    private func setupShop() {
+        let panel = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+        panel.layer.cornerRadius = 28
+        panel.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        panel.clipsToBounds = true
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(panel)
+        shopPanel = panel
+
+        shopTitle.font = .systemFont(ofSize: 26, weight: .black)
+        shopTitle.textColor = .white
+        var cc = UIButton.Configuration.plain()
+        cc.image = UIImage(systemName: "xmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 28))
+        cc.baseForegroundColor = UIColor(white: 1, alpha: 0.8)
+        let close = UIButton(configuration: cc)
+        close.addTarget(self, action: #selector(closeShop), for: .touchUpInside)
+        let header = UIStackView(arrangedSubviews: [shopTitle, UIView(), close])
+        header.axis = .horizontal
+
+        categoryControl = UISegmentedControl(items: Category.allCases.map { $0.title })
+        categoryControl.selectedSegmentIndex = 0
+        categoryControl.selectedSegmentTintColor = UIColor(red: 1, green: 0.55, blue: 0.05, alpha: 1)
+        categoryControl.setTitleTextAttributes([.foregroundColor: UIColor.white,
+                                                .font: UIFont.systemFont(ofSize: 13, weight: .bold)], for: .normal)
+        categoryControl.setTitleTextAttributes([.foregroundColor: UIColor.white,
+                                                .font: UIFont.systemFont(ofSize: 13, weight: .heavy)], for: .selected)
+        categoryControl.addTarget(self, action: #selector(categoryChanged), for: .valueChanged)
+
+        let layout = UICollectionViewFlowLayout()
+        layout.scrollDirection = .horizontal
+        layout.itemSize = CGSize(width: 104, height: 124)
+        layout.minimumLineSpacing = 10
+        layout.sectionInset = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
+        collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        collection.backgroundColor = .clear
+        collection.showsHorizontalScrollIndicator = false
+        collection.register(ItemCell.self, forCellWithReuseIdentifier: ItemCell.reuseId)
+        collection.dataSource = self
+        collection.delegate = self
+        collection.heightAnchor.constraint(equalToConstant: 128).isActive = true
+
+        detailName.font = .systemFont(ofSize: 20, weight: .black)
+        detailName.textColor = .white
+        detailInfo.font = .systemFont(ofSize: 13, weight: .bold)
+        detailInfo.numberOfLines = 2
+        let info = UIStackView(arrangedSubviews: [detailName, detailInfo])
+        info.axis = .vertical
+        info.spacing = 2
+        actionButton = makeButton("EQUIPAR", color: .systemGreen, action: #selector(shopAction), height: 52, fontSize: 17)
+        actionButton.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        let footer = UIStackView(arrangedSubviews: [info, actionButton])
+        footer.axis = .horizontal
+        footer.spacing = 12
+        footer.alignment = .center
+
+        let stack = UIStackView(arrangedSubviews: [header, categoryControl, collection, footer])
+        stack.axis = .vertical
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        panel.contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            panel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            stack.topAnchor.constraint(equalTo: panel.contentView.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: panel.contentView.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: panel.contentView.trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10)
+        ])
+    }
+
+    @objc private func openShopTapped() { openShop(locker: false) }
+    @objc private func openLockerTapped() { openShop(locker: true) }
+
+    private func openShop(locker: Bool) {
+        lockerMode = locker
+        phase = .shop
+        shopTitle.text = locker ? "👕 VESTIDOR" : "🛒 TIENDA"
+        showOnly(shopPanel)
+        lobbyHUD.isHidden = true
+        shopCategory = Category(rawValue: categoryControl.selectedSegmentIndex) ?? .character
+        selectedItemId = nil
+        reloadShop()
+    }
+
+    @objc private func categoryChanged() {
+        shopCategory = Category(rawValue: categoryControl.selectedSegmentIndex) ?? .character
+        selectedItemId = nil
+        reloadShop()
+    }
+
+    private func reloadShop() {
+        shopItems = Catalog.items(in: shopCategory).filter { !lockerMode || inv.owns($0.id) }
+        if selectedItemId == nil || !shopItems.contains(where: { $0.id == selectedItemId }) {
+            let eq = inv.look.id(for: shopCategory)
+            selectedItemId = shopItems.contains(where: { $0.id == eq }) ? eq : shopItems.first?.id
+        }
+        collection.reloadData()
+        if let id = selectedItemId, let idx = shopItems.firstIndex(where: { $0.id == id }) {
+            collection.layoutIfNeeded()
+            collection.scrollToItem(at: IndexPath(item: idx, section: 0), at: .centeredHorizontally, animated: false)
+        }
+        updateDetail()
+        updateCoins()
+    }
+
+    private var selectedItem: ShopItem? {
+        guard let id = selectedItemId else { return nil }
+        return Catalog.item(id)
+    }
+
+    private func updateDetail() {
+        guard let item = selectedItem else {
+            detailName.text = "Sin artículos"
+            detailInfo.text = "Compra cosas en la tienda"
+            detailInfo.textColor = .lightGray
+            actionButton.isHidden = true
+            return
+        }
+        actionButton.isHidden = false
+        detailName.text = item.name
+        detailInfo.text = item.rarity.name.uppercased()
+        detailInfo.textColor = item.rarity.color
+        let equipped = inv.look.id(for: item.category) == item.id
+        if equipped {
+            actionButton.setTitle("✓ EQUIPADO", for: .normal)
+            actionButton.backgroundColor = UIColor(white: 1, alpha: 0.18)
+        } else if inv.owns(item.id) {
+            actionButton.setTitle("EQUIPAR", for: .normal)
+            actionButton.backgroundColor = UIColor(red: 0.15, green: 0.72, blue: 0.3, alpha: 1)
+        } else {
+            actionButton.setTitle("COMPRAR 🪙 \(item.price)", for: .normal)
+            actionButton.backgroundColor = inv.coins >= item.price
+                ? UIColor(red: 1, green: 0.55, blue: 0.05, alpha: 1)
+                : UIColor(red: 0.45, green: 0.3, blue: 0.2, alpha: 1)
+        }
+        // Vista previa en el personaje
+        let preview = inv.look.with(item)
+        if preview != player.look { player.apply(preview) }
+    }
+
+    @objc private func shopAction() {
+        guard let item = selectedItem else { return }
+        if inv.look.id(for: item.category) == item.id { return }
+        if inv.owns(item.id) {
+            inv.equip(item)
+            lightHaptic.impactOccurred()
+            player.celebrate()
+        } else if inv.buy(item) {
+            inv.equip(item)
+            notifyHaptic.notificationOccurred(.success)
+            player.celebrate()
+        } else {
+            notifyHaptic.notificationOccurred(.error)
+            detailInfo.text = "Te faltan 🪙 \(item.price - inv.coins). ¡Corre para ganar más!"
+            detailInfo.textColor = UIColor(red: 1, green: 0.5, blue: 0.4, alpha: 1)
+            let a = CAKeyframeAnimation(keyPath: "transform.translation.x")
+            a.values = [0, -10, 10, -8, 8, -4, 4, 0]
+            a.duration = 0.4
+            coinPill.layer.add(a, forKey: "shake")
+            return
+        }
+        collection.reloadData()
+        updateDetail()
+        updateCoins()
+    }
+
+    @objc private func closeShop() {
+        if player.look != inv.look { player.apply(inv.look) }
+        showMenu()
+    }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        shopItems.count
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: ItemCell.reuseId, for: indexPath) as! ItemCell
+        let item = shopItems[indexPath.item]
+        cell.configure(item, owned: inv.owns(item.id), equipped: inv.look.id(for: item.category) == item.id,
+                       selected: item.id == selectedItemId)
+        return cell
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        selectedItemId = shopItems[indexPath.item].id
+        lightHaptic.impactOccurred(intensity: 0.4)
+        collectionView.reloadData()
+        updateDetail()
+    }
+
+    // MARK: - Helpers de UI
     private func makeLabel(_ text: String, size: CGFloat, weight: UIFont.Weight, alpha: CGFloat = 1) -> UILabel {
         let l = UILabel()
         l.text = text
@@ -307,15 +691,18 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
         return l
     }
 
-    private func makeButton(_ title: String, color: UIColor, action: Selector) -> UIButton {
+    private func makeButton(_ title: String, color: UIColor, action: Selector,
+                            height: CGFloat = 54, fontSize: CGFloat = 19) -> UIButton {
         let b = UIButton(type: .system)
         b.setTitle(title, for: .normal)
         b.setTitleColor(.white, for: .normal)
         b.setTitleColor(UIColor(white: 1, alpha: 0.4), for: .disabled)
-        b.titleLabel?.font = .systemFont(ofSize: 19, weight: .heavy)
+        b.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .heavy)
+        b.titleLabel?.adjustsFontSizeToFitWidth = true
+        b.titleLabel?.minimumScaleFactor = 0.7
         b.backgroundColor = color
-        b.layer.cornerRadius = 14
-        b.heightAnchor.constraint(equalToConstant: 54).isActive = true
+        b.layer.cornerRadius = 16
+        b.heightAnchor.constraint(equalToConstant: height).isActive = true
         b.addTarget(self, action: action, for: .touchUpInside)
         return b
     }
@@ -348,30 +735,28 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
         boardLabel.isHidden = !(visible && online)
     }
 
+    /// Muestra solo la tarjeta indicada (o ninguna).
     private func showOnly(_ card: UIView?) {
-        for c in [menuCard, lobbyCard, overCard] { c?.isHidden = (c !== card) }
+        for c in [onlineCard, roomCard, overCard, shopPanel] { c?.isHidden = (c !== card) }
+        lobbyHUD.isHidden = !(phase == .menu)
+        coinPill.isHidden = !(phase == .menu || phase == .shop)
+        swipeView.dragMode = isShowcase
     }
 
-    // MARK: - Datos guardados
-    private var playerName: String {
-        let t = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? "Jugador" : String(t.prefix(14))
-    }
-    private var roomCode: String {
-        let t = (roomField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        return t.isEmpty ? "PUBLICA" : String(t.prefix(12))
-    }
-    private func loadFields() {
-        let d = UserDefaults.standard
-        nameField.text = d.string(forKey: "name") ?? "Jugador\(Int.random(in: 10...99))"
-        roomField.text = d.string(forKey: "room") ?? ""
-        serverField.text = d.string(forKey: "server") ?? ""
-    }
-    private func saveFields() {
-        let d = UserDefaults.standard
-        d.set(nameField.text, forKey: "name")
-        d.set(roomField.text, forKey: "room")
-        d.set(serverField.text, forKey: "server")
+    @objc private func editName() {
+        let a = UIAlertController(title: "Tu nombre", message: "Así te verán los demás en las salas online.", preferredStyle: .alert)
+        a.addTextField { [weak self] tf in
+            tf.text = self?.playerName
+            tf.autocapitalizationType = .words
+            tf.clearButtonMode = .whileEditing
+        }
+        a.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
+        a.addAction(UIAlertAction(title: "Guardar", style: .default) { [weak self, weak a] _ in
+            let t = (a?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { self?.playerName = t }
+            self?.updateProfile()
+        })
+        present(a, animated: true)
     }
 
     // MARK: - Bucle principal
@@ -416,17 +801,23 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
             if world.hitTest(x: px, y: py, from: prevDist, to: dist, sliding: slideTimer > 0) {
                 die()
             }
-        case .menu, .lobby, .dead:
+        case .menu, .shop, .online, .room, .dead:
             break
         }
 
-        player.position = SCNVector3(px, py, -dist)
-        let runAnim: Float
-        switch phase {
-        case .running: runAnim = speed
-        case .dead: runAnim = 0
-        default: runAnim = 3
+        let showcase = isShowcase
+        podium.isHidden = !showcase
+        keyLightNode.isHidden = !showcase
+        podium.position = SCNVector3(0, 0, -dist)
+        player.position = SCNVector3(px, py + (showcase ? 0.2 : 0), -dist)
+        if showcase {
+            player.eulerAngles.y = lobbyYaw
+        } else {
+            player.eulerAngles.y += (0 - player.eulerAngles.y) * min(1, dt * 10)
         }
+        player.setTrail(showcase || phase == .running)
+
+        let runAnim: Float = phase == .running ? speed : 0
         player.animate(dt: dt, runSpeed: runAnim, airborne: py > 0.05,
                        sliding: slideTimer > 0 && phase == .running)
         updateCamera(dt)
@@ -443,8 +834,20 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
     }
 
     private func updateCamera(_ dt: Float) {
-        let target = SIMD3<Float>(px * 0.55, 3.9 + py * 0.45, -dist + 7.2)
-        let k = min(1, dt * 8)
+        let target: SIMD3<Float>
+        let look: SIMD3<Float>
+        switch phase {
+        case .menu, .online:
+            target = SIMD3<Float>(0, 1.35, -dist - 4.4)
+            look = SIMD3<Float>(0, 1.0, -dist)
+        case .shop, .room:
+            target = SIMD3<Float>(0, 1.3, -dist - 4.6)
+            look = SIMD3<Float>(0, 0.25, -dist)
+        default:
+            target = SIMD3<Float>(px * 0.55, 3.9 + py * 0.45, -dist + 7.2)
+            look = SIMD3<Float>(px * 0.35, 1.3 + py * 0.3, -dist - 8)
+        }
+        let k = min(1, dt * (isShowcase ? 5 : 8))
         var p = cameraNode.simdPosition
         p += (target - p) * k
         if shake > 0 {
@@ -452,15 +855,12 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
             p += SIMD3<Float>(Float.random(in: -1...1), Float.random(in: -1...1), 0) * max(shake, 0) * 0.5
         }
         cameraNode.simdPosition = p
-        cameraNode.simdLook(at: SIMD3<Float>(px * 0.35, 1.3 + py * 0.3, -dist - 8))
+        cameraNode.simdLook(at: look)
 
+        keyLightNode.position = SCNVector3(1.4, 2.6, -dist - 3.2)
         let focus = SIMD3<Float>(px, 0, -dist - 10)
         sunNode.simdPosition = focus + SIMD3<Float>(14, 30, 10)
         sunNode.simdLook(at: focus)
-    }
-
-    private func snapCamera() {
-        cameraNode.simdPosition = SIMD3<Float>(px * 0.55, 3.9, -dist + 7.2)
     }
 
     private func updateHUD() {
@@ -508,13 +908,15 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
 
     private func showMenu() {
         phase = .menu
-        showOnly(menuCard)
+        showOnly(nil)
         setHUD(visible: false)
         centerLabel.alpha = 0
+        if player.look != inv.look { player.apply(inv.look) }
         resetRunner()
         world.reset(seed: 7)
         world.update(playerDist: 0)
-        snapCamera()
+        updateCoins()
+        updateProfile()
     }
 
     private func startRun(seed: UInt64) {
@@ -522,10 +924,9 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
         resetRunner()
         world.reset(seed: seed)
         world.update(playerDist: 0)
-        snapCamera()
+        phase = .countdown
         showOnly(nil)
         setHUD(visible: true)
-        phase = .countdown
         countdown = 3
         centerLabel.text = "3"
         centerLabel.alpha = 1
@@ -539,6 +940,7 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
         shake = 0.35
         let best = max(UserDefaults.standard.integer(forKey: "best"), score)
         UserDefaults.standard.set(best, forKey: "best")
+        inv.add(coins)
         if online { sendState() }
         configureOverCard()
         overTitle.text = "¡CHOCASTE!"
@@ -551,50 +953,72 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
 
     private func summary() -> String {
         let best = UserDefaults.standard.integer(forKey: "best")
-        return "Distancia: \(Int(dist)) m\nMonedas: \(coins)\nPuntaje: \(score)\nRécord: \(best)"
+        return "Distancia: \(Int(dist)) m\nPuntaje: \(score)   ·   Récord: \(best)\n+\(coins) 🪙   (total \(inv.coins))"
     }
 
     private func configureOverCard() {
         if online {
             replayButton.setTitle("🏁  REVANCHA", for: .normal)
-            exitButton.setTitle("Salir de la sala", for: .normal)
+            exitButton.setTitle("Volver a la sala", for: .normal)
             replayButton.isEnabled = !roomRacing
         } else {
             replayButton.setTitle("↻  OTRA VEZ", for: .normal)
-            exitButton.setTitle("MENÚ", for: .normal)
+            exitButton.setTitle("LOBBY", for: .normal)
             replayButton.isEnabled = true
         }
         replayButton.alpha = replayButton.isEnabled ? 1 : 0.5
     }
 
-    // MARK: - Acciones de botones
+    // MARK: - Acciones
     @objc private func playSolo() {
-        saveFields()
         if online { net.close(); online = false }
         clearGhosts()
         startRun(seed: UInt64.random(in: 1...UInt64.max))
     }
 
+    @objc private func openOnline() {
+        phase = .online
+        menuStatus.text = ""
+        showOnly(onlineCard)
+    }
+
+    @objc private func cancelOnline() {
+        view.endEditing(true)
+        showMenu()
+    }
+
     @objc private func joinOnline() {
         view.endEditing(true)
-        saveFields()
+        UserDefaults.standard.set(roomField.text, forKey: "room")
+        UserDefaults.standard.set(serverField.text, forKey: "server")
         guard let url = NetClient.normalize(serverField.text ?? "") else {
-            menuStatus.text = "Escribe la dirección de tu servidor (mira el README)."
+            showMenu()
+            menuStatus.text = "Escribe la dirección de tu servidor en Online (mira el README)."
             return
         }
-        menuStatus.text = ""
         online = true
         myId = -1
         lobbyPlayers = []
         roomRacing = false
         clearGhosts()
-        phase = .lobby
-        showOnly(lobbyCard)
-        lobbyTitle.text = "Sala \(roomCode)"
-        lobbyList.text = "Conectando a \(url.host ?? "servidor")…\n\n(Si el servidor gratuito estaba dormido puede tardar hasta 1 minuto)"
+        enterRoom()
+        roomList.text = "Conectando a \(url.host ?? "servidor")…\n(Si el servidor gratuito estaba dormido puede tardar hasta 1 minuto)"
         startRaceButton.isEnabled = false
         startRaceButton.alpha = 0.5
         net.connect(url)
+    }
+
+    private func enterRoom() {
+        phase = .room
+        if player.look != inv.look { player.apply(inv.look) }
+        resetRunner()
+        world.reset(seed: 7)
+        world.update(playerDist: 0)
+        setHUD(visible: false)
+        centerLabel.alpha = 0
+        roomTitle.text = "Sala \(roomCode)"
+        showOnly(roomCard)
+        refreshRoom()
     }
 
     @objc private func startRace() {
@@ -622,16 +1046,17 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
 
     @objc private func backToMenu() {
         if online {
-            net.close()
-            online = false
+            clearGhosts()
+            enterRoom()
+        } else {
+            clearGhosts()
+            showMenu()
         }
-        clearGhosts()
-        showMenu()
     }
 
     // MARK: - Red
     private func sendJoin() {
-        net.send(["t": "join", "room": roomCode, "name": playerName])
+        net.send(["t": "join", "room": roomCode, "name": playerName, "look": inv.look.dict])
     }
 
     private func sendState() {
@@ -654,12 +1079,16 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
         online = false
         clearGhosts()
         boardLabel.isHidden = true
-        menuStatus.text = "⚠️ Sin conexión con el servidor (\(reason)). Revisa la dirección; si usas Render gratis, espera ~1 min y vuelve a intentar."
+        let msg = "⚠️ Sin conexión con el servidor (\(reason)). Revisa la dirección; si usas Render gratis, espera ~1 min y vuelve a intentar."
         switch phase {
-        case .lobby: showMenu()
-        case .dead: configureOverCard()
-        default: break
+        case .room:
+            showMenu()
+        case .dead:
+            configureOverCard()
+        default:
+            break
         }
+        menuStatus.text = msg
     }
 
     private func num(_ v: Any?) -> Float { (v as? NSNumber)?.floatValue ?? 0 }
@@ -672,9 +1101,9 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
         case "lobby":
             lobbyPlayers = m["players"] as? [[String: Any]] ?? []
             roomRacing = m["racing"] as? Bool ?? false
-            refreshLobby()
+            refreshRoom()
         case "start":
-            guard online, phase == .lobby || phase == .dead else { return }
+            guard online, phase == .room || phase == .dead else { return }
             let seed = (m["seed"] as? NSNumber)?.uint64Value ?? 1
             clearGhosts()
             startRun(seed: seed)
@@ -687,27 +1116,29 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
             let msg = m["msg"] as? String ?? "Error del servidor"
             net.close()
             online = false
-            menuStatus.text = "⚠️ " + msg
             showMenu()
+            menuStatus.text = "⚠️ " + msg
         default:
             break
         }
     }
 
-    private func refreshLobby() {
+    private func refreshRoom() {
         var lines = lobbyPlayers.map { p -> String in
             let name = p["name"] as? String ?? "?"
             let id = (p["id"] as? NSNumber)?.intValue ?? -1
-            return "• " + name + (id == myId ? "  (tú)" : "")
+            let look = Look(dict: p["look"] as? [String: Any])
+            let icon = Catalog.item(look.character)?.icon ?? "🧑"
+            return "\(icon) " + name + (id == myId ? "  (tú)" : "")
         }
         if lines.isEmpty { lines = ["Conectando…"] }
         var text = "Jugadores (\(lobbyPlayers.count)/8):\n" + lines.joined(separator: "\n")
         if roomRacing {
             text += "\n\n⏳ Hay una carrera en curso. Espera a que termine."
-        } else if lobbyPlayers.count < 2 {
-            text += "\n\nComparte el código «\(roomCode)» y el servidor con tus amigos. Puedes iniciar aunque estés solo."
+        } else if lobbyPlayers.count < 2 && !lobbyPlayers.isEmpty {
+            text += "\n\nComparte el código «\(roomCode)» con tus amigos. Puedes iniciar aunque estés solo."
         }
-        lobbyList.text = text
+        roomList.text = text
         let can = !roomRacing && net.isOpen
         startRaceButton.isEnabled = can
         startRaceButton.alpha = can ? 1 : 0.5
@@ -727,7 +1158,7 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
             }
             rows.append((name, (p["score"] as? NSNumber)?.intValue ?? 0, alive, false))
             seen.insert(id)
-            let g = ghosts[id] ?? makeGhost(id: id, name: name)
+            let g = ghosts[id] ?? makeGhost(id: id, name: name, look: Look(dict: p["look"] as? [String: Any]))
             g.tx = num(p["x"])
             g.ty = num(p["y"])
             g.tdist = num(p["dist"])
@@ -748,10 +1179,9 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
         boardLabel.isHidden = !(online && (phase == .running || phase == .countdown || phase == .dead))
     }
 
-    private func makeGhost(id: Int, name: String) -> Ghost {
-        let color = ghostColors[abs(id) % ghostColors.count]
-        let node = RunnerNode(shirt: color, pants: UIColor(white: 0.2, alpha: 1), cap: color)
-        node.opacity = 0.6
+    private func makeGhost(id: Int, name: String, look: Look) -> Ghost {
+        let node = RunnerNode(look: look)
+        node.opacity = 0.65
 
         let text = SCNText(string: name, extrusionDepth: 0)
         text.font = UIFont.systemFont(ofSize: 10, weight: .heavy)
@@ -766,7 +1196,7 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
         tn.pivot = SCNMatrix4MakeTranslation((mn.x + mx.x) / 2, (mn.y + mx.y) / 2, 0)
         tn.scale = SCNVector3(0.035, 0.035, 0.035)
         let holder = SCNNode()
-        holder.position = SCNVector3(0, 2.4, 0)
+        holder.position = SCNVector3(0, 2.45, 0)
         holder.constraints = [SCNBillboardConstraint()]
         holder.addChildNode(tn)
         node.addChildNode(holder)
@@ -785,8 +1215,9 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
             g.y += (g.ty - g.y) * k
             g.dist += (g.tdist - g.dist) * k
             g.node.position = SCNVector3(g.x, g.y, -g.dist)
+            g.node.setTrail(g.alive && g.speed > 0)
             g.node.animate(dt: dt, runSpeed: g.alive ? g.speed : 0, airborne: g.y > 0.05, sliding: g.sliding)
-            g.node.opacity = g.alive ? 0.6 : 0.3
+            g.node.opacity = g.alive ? 0.65 : 0.3
         }
     }
 
@@ -807,14 +1238,16 @@ final class GameViewController: UIViewController, UITextFieldDelegate {
             lines.append("\(medal) \(name)\(id == myId ? " (tú)" : "")  —  \(sc)")
         }
         if phase == .dead {
-            if let first = ranking.first, (first["id"] as? NSNumber)?.intValue == myId {
+            if let first = ranking.first, (first["id"] as? NSNumber)?.intValue == myId, ranking.count > 1 {
                 overTitle.text = "¡GANASTE! 🏆"
+                inv.add(100)
+                lines.append("\n🎁 Premio de ganador: +100 🪙")
             } else {
                 overTitle.text = "FIN DE LA CARRERA"
             }
             overBody.text = summary() + "\n\n🏁 RESULTADO\n" + lines.joined(separator: "\n")
             configureOverCard()
         }
-        refreshLobby()
+        refreshRoom()
     }
 }
