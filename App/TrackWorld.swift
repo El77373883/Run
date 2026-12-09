@@ -200,14 +200,29 @@ final class TrackWorld {
         m.diffuse.wrapS = .repeat
         m.diffuse.wrapT = .repeat
         m.diffuse.contentsTransform = SCNMatrix4MakeScale(1, TrackWorld.segLen / 9, 1)
+        m.multiply.contents = UIColor(red: 0.86, green: 0.88, blue: 0.96, alpha: 1) // escarcha
         return m
     }()
-    private static let concreteMat: SCNMaterial = {
-        let m = Mat.pbr(Tex.concrete, roughness: 0.9)
-        m.diffuse.wrapS = .repeat
-        m.diffuse.wrapT = .repeat
-        m.diffuse.contentsTransform = SCNMatrix4MakeScale(10, TrackWorld.segLen / 4, 1)
-        return m
+    private static let concreteMat: SCNMaterial = Xmas.snowMaterial(scaleX: 10, scaleY: TrackWorld.segLen / 4)
+
+    // Decoración navideña (prototipos fusionados para que rinda bien)
+    private static let garlandProto = Xmas.makeGarland(width: 9.4).flattenedClone()
+    private static let lightStringProto = Xmas.makeLightString().flattenedClone()
+    private static let bigTreeProto = Xmas.makeTree(height: 5).flattenedClone()
+    private static let smallTreeProto = Xmas.makeTree(height: 3.2).flattenedClone()
+    private static let snowmanProto = Xmas.makeSnowman().flattenedClone()
+    private static let giftsProto = Xmas.makeGifts(scale: 0.7).flattenedClone()
+    private static let candyProto = Xmas.makeCandyCanes().flattenedClone()
+    private static let reindeerProto: SCNNode = {
+        let pair = SCNNode()
+        let big = Xmas.makeReindeer(lit: true)
+        pair.addChildNode(big)
+        let small = Xmas.makeReindeer(lit: true)
+        small.scale = SCNVector3(0.75, 0.75, 0.75)
+        small.position = SCNVector3(-0.4, 0, 1.1)
+        small.eulerAngles.y = 0.3
+        pair.addChildNode(small)
+        return pair.flattenedClone()
     }()
     private static let wallMat: SCNMaterial = Mat.pbr(UIColor(white: 0.66, alpha: 1), roughness: 0.85)
     private static let railMat: SCNMaterial = Mat.pbr(UIColor(red: 0.62, green: 0.6, blue: 0.6, alpha: 1), roughness: 0.3, metalness: 1)
@@ -239,6 +254,9 @@ final class TrackWorld {
             let wall = SCNNode(geometry: RunnerNode.box(0.5, 0.6, CGFloat(L), 0, TrackWorld.wallMat))
             wall.position = SCNVector3(sx * 4.85, 0.3, 0)
             seg.addChildNode(wall)
+            let wallSnow = SCNNode(geometry: RunnerNode.box(0.6, 0.1, CGFloat(L), 0.04, Xmas.snowPlain))
+            wallSnow.position = SCNVector3(sx * 4.85, 0.63, 0)
+            seg.addChildNode(wallSnow)
         }
 
         for lx in TrackWorld.laneX {
@@ -262,6 +280,12 @@ final class TrackWorld {
             let bar = SCNNode(geometry: RunnerNode.box(9.7, 0.16, 0.16, 0.02, TrackWorld.poleMat))
             bar.position = SCNVector3(0, 6.6, z)
             seg.addChildNode(bar)
+            let barSnow = SCNNode(geometry: RunnerNode.box(9.7, 0.06, 0.2, 0.02, Xmas.snowPlain))
+            barSnow.position = SCNVector3(0, 6.71, z)
+            seg.addChildNode(barSnow)
+            let garland = TrackWorld.garlandProto.clone()
+            garland.position = SCNVector3(0, 6.6, z)
+            seg.addChildNode(garland)
         }
 
         let holder = SCNNode()
@@ -275,11 +299,12 @@ final class TrackWorld {
         holder.childNodes.forEach { $0.removeFromParentNode() }
         let half = TrackWorld.segLen / 2
         for sx: Float in [-1, 1] {
+            // Edificios nevados con series de luces
             var z: Float = -half
             while z < half - 4 {
                 let depth = Float.random(in: 10...18, using: &deco)
                 let w = Float.random(in: 7...12, using: &deco)
-                let h = Float.random(in: 8...30, using: &deco)
+                let h = Float.random(in: 8...24, using: &deco)
                 let geo = SCNBox(width: CGFloat(w), height: CGFloat(h), length: CGFloat(depth), chamferRadius: 0)
                 let m = Mat.pbr(Tex.facade, roughness: 0.85)
                 let tr = SCNMatrix4MakeScale(depth / 6, h / 6, 1)
@@ -288,14 +313,56 @@ final class TrackWorld {
                 m.emission.contents = Tex.facadeLit
                 m.emission.wrapS = .repeat; m.emission.wrapT = .repeat
                 m.emission.contentsTransform = tr
-                m.emission.intensity = 0.7
+                m.emission.intensity = 1.1
                 m.multiply.contents = TrackWorld.tints[Int.random(in: 0..<TrackWorld.tints.count, using: &deco)]
                 geo.materials = [m]
                 let n = SCNNode(geometry: geo)
                 let off = Float.random(in: 0...3, using: &deco)
-                n.position = SCNVector3(sx * (6.5 + w / 2 + off), 0.6 + h / 2, z + depth / 2)
+                let nearFace = sx * (9.5 + off)
+                n.position = SCNVector3(nearFace + sx * w / 2, 0.6 + h / 2, z + depth / 2)
                 holder.addChildNode(n)
+
+                let roof = SCNNode(geometry: RunnerNode.box(CGFloat(w + 0.3), 0.4, CGFloat(depth + 0.3), 0.15, Xmas.snowPlain))
+                roof.position = SCNVector3(0, h / 2 + 0.2, 0)
+                n.addChildNode(roof)
+
+                if Float.random(in: 0..<1, using: &deco) < 0.7 {
+                    for level: Float in [h - 0.5, min(h - 0.5, 3.2)] {
+                        let lights = TrackWorld.lightStringProto.clone()
+                        lights.scale = SCNVector3(1, 1, depth / 10)
+                        lights.position = SCNVector3(nearFace - sx * 0.06, 0.6 + level, z + depth / 2)
+                        holder.addChildNode(lights)
+                    }
+                }
                 z += depth + Float.random(in: 0.5...4, using: &deco)
+            }
+
+            // Árboles, renos, muñecos de nieve, regalos y bastones en la banqueta
+            var dz: Float = -half + 4
+            while dz < half - 2 {
+                let r = Float.random(in: 0..<1, using: &deco)
+                let item: SCNNode
+                var x = sx * Float.random(in: 6.6...8.0, using: &deco)
+                if r < 0.34 {
+                    item = TrackWorld.bigTreeProto.clone()
+                    x = sx * 7.7
+                } else if r < 0.5 {
+                    item = TrackWorld.smallTreeProto.clone()
+                } else if r < 0.7 {
+                    item = TrackWorld.reindeerProto.clone()
+                    item.eulerAngles.y = sx < 0 ? -0.4 : .pi + 0.4 // mirando hacia las vías
+                } else if r < 0.84 {
+                    item = TrackWorld.snowmanProto.clone()
+                    item.eulerAngles.y = sx < 0 ? -.pi / 2 : .pi / 2
+                } else if r < 0.93 {
+                    item = TrackWorld.giftsProto.clone()
+                } else {
+                    item = TrackWorld.candyProto.clone()
+                    item.eulerAngles.y = .pi / 2
+                }
+                item.position = SCNVector3(x, 0.6, dz)
+                holder.addChildNode(item)
+                dz += Float.random(in: 11...16, using: &deco)
             }
         }
     }
@@ -361,7 +428,7 @@ final class TrackWorld {
         side.diffuse.wrapS = .repeat
         side.diffuse.contentsTransform = SCNMatrix4MakeScale(Float(length / 8), 1, 1)
         let front = Mat.pbr(Tex.trainFront, roughness: 0.3, metalness: 0.5)
-        let roof = Mat.pbr(UIColor(white: 0.45, alpha: 1), roughness: 0.5, metalness: 0.7)
+        let roof = Mat.pbr(UIColor(red: 0.95, green: 0.97, blue: 1, alpha: 1), roughness: 0.7) // nieve en el techo
         let body = SCNBox(width: 2.0, height: 3.0, length: length, chamferRadius: 0.18)
         body.materials = [front, side, front, side, roof, roof]
         let bn = SCNNode(geometry: body)
