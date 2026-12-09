@@ -22,6 +22,10 @@ final class GameViewController: UIViewController, UITextFieldDelegate,
     private let sunNode = SCNNode()
     private let keyLightNode = SCNNode()
     private let podium = SCNNode()
+    private let snowNode = SCNNode()
+    private let santa = Xmas.makeSleighTeam()
+    private var santaT: Float = 2
+    private var santaDir: Float = 1
     private let player = RunnerNode(look: Inventory.shared.look)
     private var world: TrackWorld!
 
@@ -149,13 +153,14 @@ final class GameViewController: UIViewController, UITextFieldDelegate,
         scnView.isPlaying = true
         view.addSubview(scnView)
 
-        scene.background.contents = Tex.sky
-        scene.lightingEnvironment.contents = Tex.sky
-        scene.lightingEnvironment.intensity = 1.3
-        scene.fogStartDistance = 45
-        scene.fogEndDistance = 175
-        scene.fogDensityExponent = 1.3
-        scene.fogColor = Tex.horizon
+        // Noche navideña
+        scene.background.contents = Xmas.sky
+        scene.lightingEnvironment.contents = Xmas.sky
+        scene.lightingEnvironment.intensity = 1.1
+        scene.fogStartDistance = 35
+        scene.fogEndDistance = 155
+        scene.fogDensityExponent = 1.2
+        scene.fogColor = Xmas.horizon
 
         let cam = SCNCamera()
         cam.fieldOfView = 64
@@ -163,9 +168,9 @@ final class GameViewController: UIViewController, UITextFieldDelegate,
         cam.zFar = 400
         cam.wantsHDR = true
         cam.wantsExposureAdaptation = false
-        cam.bloomIntensity = 0.4
-        cam.bloomThreshold = 0.85
-        cam.bloomBlurRadius = 8
+        cam.bloomIntensity = 0.9
+        cam.bloomThreshold = 0.55
+        cam.bloomBlurRadius = 10
         cam.vignettingIntensity = 0.35
         cam.vignettingPower = 0.6
         cam.saturation = 1.08
@@ -177,8 +182,8 @@ final class GameViewController: UIViewController, UITextFieldDelegate,
 
         let sun = SCNLight()
         sun.type = .directional
-        sun.intensity = 1900
-        sun.color = UIColor(red: 1, green: 0.9, blue: 0.76, alpha: 1)
+        sun.intensity = 1150
+        sun.color = UIColor(red: 0.78, green: 0.84, blue: 1, alpha: 1) // luz de luna
         sun.castsShadow = true
         sun.shadowMapSize = CGSize(width: 2048, height: 2048)
         sun.shadowSampleCount = 8
@@ -192,8 +197,8 @@ final class GameViewController: UIViewController, UITextFieldDelegate,
 
         let amb = SCNLight()
         amb.type = .ambient
-        amb.intensity = 220
-        amb.color = UIColor(red: 0.6, green: 0.7, blue: 0.92, alpha: 1)
+        amb.intensity = 380
+        amb.color = UIColor(red: 0.45, green: 0.5, blue: 0.85, alpha: 1)
         let ambNode = SCNNode()
         ambNode.light = amb
         scene.rootNode.addChildNode(ambNode)
@@ -221,6 +226,14 @@ final class GameViewController: UIViewController, UITextFieldDelegate,
 
         world = TrackWorld(parent: scene.rootNode)
         scene.rootNode.addChildNode(player)
+
+        // Nieve cayendo
+        snowNode.addParticleSystem(Xmas.makeSnowfall())
+        scene.rootNode.addChildNode(snowNode)
+
+        // Santa en su trineo cruzando el cielo
+        santa.isHidden = true
+        scene.rootNode.addChildNode(santa)
     }
 
     // MARK: - HUD de carrera
@@ -317,6 +330,15 @@ final class GameViewController: UIViewController, UITextFieldDelegate,
         logo.layer.shadowOffset = .zero
         logo.translatesAutoresizingMaskIntoConstraints = false
         lobbyHUD.addSubview(logo)
+
+        let xmasTag = makeLabel("❄️ EDICIÓN NAVIDEÑA ❄️", size: 15, weight: .heavy)
+        xmasTag.textColor = UIColor(red: 0.75, green: 0.9, blue: 1, alpha: 1)
+        xmasTag.translatesAutoresizingMaskIntoConstraints = false
+        lobbyHUD.addSubview(xmasTag)
+        NSLayoutConstraint.activate([
+            xmasTag.topAnchor.constraint(equalTo: logo.bottomAnchor, constant: 2),
+            xmasTag.centerXAnchor.constraint(equalTo: view.centerXAnchor)
+        ])
 
         // Botones laterales
         let left = UIStackView(arrangedSubviews: [
@@ -822,6 +844,7 @@ final class GameViewController: UIViewController, UITextFieldDelegate,
                        sliding: slideTimer > 0 && phase == .running)
         updateCamera(dt)
         updateGhosts(dt)
+        updateChristmas(dt)
 
         if online && phase == .running {
             sendTimer -= dt
@@ -861,6 +884,35 @@ final class GameViewController: UIViewController, UITextFieldDelegate,
         let focus = SIMD3<Float>(px, 0, -dist - 10)
         sunNode.simdPosition = focus + SIMD3<Float>(14, 30, 10)
         sunNode.simdLook(at: focus, up: SIMD3<Float>(0, 1, 0), localFront: SIMD3<Float>(0, 0, -1))
+    }
+
+    private func updateChristmas(_ dt: Float) {
+        Xmas.animateLights(CACurrentMediaTime())
+
+        // La nieve se genera delante de la cámara
+        let cp = cameraNode.position
+        let forward: Float = isShowcase ? 1 : -1
+        snowNode.position = SCNVector3(cp.x, cp.y + 9, cp.z + forward * 28)
+
+        // Santa cruza el cielo cada ~18 s, alternando dirección
+        santaT += dt
+        let flyTime: Float = 11
+        if santaT > 18 {
+            santaT = 0
+            santaDir = -santaDir
+        }
+        let u = santaT / flyTime
+        santa.isHidden = u > 1
+        guard u <= 1 else { return }
+        let span: Float = isShowcase ? 38 : 48
+        let x = (-span + 2 * span * u) * santaDir
+        let bob = sin(santaT * 1.6) * 0.8
+        let y: Float = isShowcase ? 15 + bob : 27 + bob
+        let z: Float = isShowcase ? -dist + 55 : -dist - 90
+        let sc: Float = isShowcase ? 1.3 : 2.2
+        santa.scale = SCNVector3(sc, sc, sc)
+        santa.position = SCNVector3(x, y, z)
+        santa.eulerAngles = SCNVector3(0, santaDir > 0 ? 0 : .pi, sin(santaT * 1.6) * 0.06 + 0.08)
     }
 
     private func updateHUD() {
